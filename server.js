@@ -1,832 +1,403 @@
-require("dotenv").config();
+try{for(const line of require("fs").readFileSync(require("path").join(__dirname,".env"),"utf8").split(/\n/)){const m=line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*)\s*$/);if(m&&!process.env[m[1]])process.env[m[1]]=m[2].replace(/^["']|["']$/g,"")}}catch{}
 const express = require("express");
-const cors = require("cors");
 const path = require("path");
-const fs = require('fs');
+const fs = require("fs");
+const crypto = require("crypto");
 
 const app = express();
-app.use(cors());
-app.use(express.json({ limit: "20mb" }));
-app.use(express.static(path.join(__dirname, "public")));
-app.use("/assets", express.static(path.join(__dirname, "assets")));
-
-const GROQ_KEY = process.env.GROQ_KEY;
-const GEMINI_KEY = process.env.GEMINI_KEY;
-const OPENROUTER_KEY = process.env.OPENROUTER_KEY;
-const POLLINATION_KEY = process.env.POLLINATION_KEY;
-const PORT = process.env.PORT || 3000;
-
-const GROQ_BASE = "https://api.groq.com/openai/v1";
-const GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/models";
-const OPENROUTER_BASE = "https://openrouter.ai/api/v1";
-const POLLINATION_BASE = process.env.POLLINATION_BASE || "https://api.pollination.ai";
-
-// Validate API keys at startup
-if (!GROQ_KEY) {
-  console.error("❌ GROQ_KEY not set in .env file");
-  process.exit(1);
-}
-if (!GEMINI_KEY) {
-  console.warn("⚠️  GEMINI_KEY not set - Gemini models will be unavailable");
-}
-if (!OPENROUTER_KEY) {
-  console.warn("⚠️  OPENROUTER_KEY not set - OpenRouter models will be unavailable");
-}
-if (!POLLINATION_KEY) {
-  console.warn("⚠️  POLLINATION_KEY not set - Pollination models will be unavailable");
-}
-
-console.log("🔑 Groq key:", GROQ_KEY && GROQ_KEY !== "your_groq_key_here" ? GROQ_KEY.slice(0, 12) + "..." : "NOT SET");
-console.log("🔑 Gemini key:", GEMINI_KEY && GEMINI_KEY !== "your_gemini_key_here" ? GEMINI_KEY.slice(0, 12) + "..." : "NOT SET");
-console.log("🔑 OpenRouter key:", OPENROUTER_KEY && OPENROUTER_KEY !== "your_openrouter_key_here" ? OPENROUTER_KEY.slice(0, 12) + "..." : "NOT SET");
-
-// Determine if model is Gemini or Groq
-function isGeminiModel(model) {
-  return model.includes("gemini");
-}
-
-const OPENROUTER_MODELS = [
-  "qwen/qwen3-coder:free",
-  "deepseek/deepseek-r1",
-  "mistralai/mistral-small-3.1-24b-instruct:free",
-  "stepfun/step-3.5-flash:free",
-  "z-ai/glm-4.5-air:free",
-  "meta-llama/llama-3.3-70b-instruct:free",
-  "nvidia/nemotron-nano-12b-v2-vl:free"
-];
-
-function isOpenRouterModel(model) {
-  return OPENROUTER_MODELS.includes(model);
-}
-
-const POLLINATION_MODELS = [
-  'pollination/flux-schnell',
-  'pollination/amazon-nova-micro',
-  'pollination/perplexity-sonar',
-  'pollination/deepseek-v3.2',
-  'pollination/claude-haiku-4.5',
-  'pollination/openai',
-  'pollination/openai-fast',
-  'pollination/openai-large',
-  'pollination/qwen-coder',
-  'pollination/mistral',
-  'pollination/grok',
-  'pollination/gemini',
-  'pollination/gemini-fast',
-  'pollination/nova',
-  'pollination/nova-micro',
-  'pollination/minimax',
-  'pollination/kimi',
-  'pollination/step-3.5-flash',
-  'pollination/midijourney',
-  'pollination/polly',
-  'pollination/nomnom',
-  'pollination/qwen-character'
-];
-
-// Explicit overrides mapping our internal pollination/... ids to Pollinations' model ids
-const POLLINATION_ALIAS_OVERRIDES = {
-  'flux-schnell': 'flux',
-  'amazon-nova-micro': 'nova-fast',
-  'perplexity-sonar': 'perplexity-fast',
-  'deepseek-v3.2': 'deepseek',
-  'claude-haiku-4.5': 'claude-fast',
-  'openai': 'openai',
-  'openai-fast': 'openai-fast',
-  'openai-large': 'openai-large',
-  'qwen-coder': 'qwen-coder',
-  'mistral': 'mistral',
-  'grok': 'grok',
-  'gemini': 'gemini',
-  'gemini-fast': 'gemini-fast',
-  'nova': 'nova-fast',
-  'nova-micro': 'nova-fast',
-  'minimax': 'minimax',
-  'kimi': 'kimi',
-  'step-3.5-flash': 'step-3.5-flash',
-  'midijourney': 'midijourney',
-  'polly': 'polly',
-  'nomnom': 'nomnom',
-  'qwen-character': 'qwen-character'
+const PORT = Number(process.env.PORT || 3000);
+const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, "data");
+const DB_FILE = path.join(DATA_DIR, "db.json");
+const COOKIE = "oakawol_ai_session";
+const isPlaceholder = v => !v || /^(your_|not-configured|placeholder|changeme)/i.test(String(v).trim());
+const KEYS = {
+  groq: isPlaceholder(process.env.GROQ_KEY) ? "" : process.env.GROQ_KEY,
+  gemini: isPlaceholder(process.env.GEMINI_KEY) ? "" : process.env.GEMINI_KEY,
+  openrouter: isPlaceholder(process.env.OPENROUTER_KEY) ? "" : process.env.OPENROUTER_KEY,
+  pollinations: isPlaceholder(process.env.POLLINATION_KEY || process.env.POLLINATIONS_API_KEY) ? "" : (process.env.POLLINATION_KEY || process.env.POLLINATIONS_API_KEY),
 };
+const MOCK = process.env.MOCK_AI === "1";
 
-function isPollinationModel(model) {
-  // Only treat as Pollination model if the API key is configured
-  return POLLINATION_KEY && POLLINATION_MODELS.includes(model);
-}
-
-const GROQ_MODELS = [
-  "llama-3.1-8b-instant",
-  "qwen/qwen3-32b",
-  "llama-3.3-70b-versatile",
-  "llama-4-scout-17b-16e-instruct",
-  "llama-4-maverick-17b-128e-instruct",
-  "moonshotai/kimi-k2-instruct",
-  "mistral-saba-24b",
-  "gemma2-9b-it",
-  "compound-beta",
-  "compound-beta-mini"
+const MODELS = [
+  { id:"auto", name:"Auto", provider:"auto", desc:"Best available model for your message", badge:"Smart" },
+  { id:"llama-3.3-70b-versatile", name:"Llama 3.3 70B", provider:"groq", desc:"Strong all round chat and reasoning", badge:"Groq" },
+  { id:"llama-3.1-8b-instant", name:"Llama 3.1 8B", provider:"groq", desc:"Fastest replies for everyday questions", badge:"Fast" },
+  { id:"qwen/qwen3-32b", name:"Qwen3 32B", provider:"groq", desc:"Coding and technical problem solving", badge:"Code" },
+  { id:"moonshotai/kimi-k2-instruct", name:"Kimi K2", provider:"groq", desc:"Long tasks and agentic workflows", badge:"Groq" },
+  { id:"meta-llama/llama-4-scout-17b-16e-instruct", name:"Llama 4 Scout", provider:"groq", desc:"Image understanding and fast chat", badge:"Vision", vision:true },
+  { id:"gemini-2.5-flash", name:"Gemini 2.5 Flash", provider:"gemini", desc:"Balanced speed, reasoning and vision", badge:"Google", vision:true },
+  { id:"gemini-2.5-flash-lite", name:"Gemini 2.5 Flash Lite", provider:"gemini", desc:"Very fast everyday assistant", badge:"Fast", vision:true },
+  { id:"qwen/qwen3-coder:free", name:"Qwen3 Coder", provider:"openrouter", desc:"Repo scale coding help", badge:"Code" },
+  { id:"deepseek/deepseek-r1:free", name:"DeepSeek R1", provider:"openrouter", desc:"Deep step by step reasoning", badge:"Reasoning" },
+  { id:"meta-llama/llama-3.3-70b-instruct:free", name:"Llama 3.3 70B Free", provider:"openrouter", desc:"General chat through OpenRouter", badge:"Free" },
+  { id:"mistralai/mistral-small-3.1-24b-instruct:free", name:"Mistral Small", provider:"openrouter", desc:"Fast structured answers", badge:"Free", vision:true },
+  { id:"pollinations/openai", name:"GPT via Pollinations", provider:"pollinations", upstream:"openai", desc:"General chat and reasoning", badge:"Pollinations", vision:true },
+  { id:"pollinations/openai-fast", name:"GPT Fast", provider:"pollinations", upstream:"openai-fast", desc:"Quick answers", badge:"Fast" },
+  { id:"pollinations/claude-fast", name:"Claude Fast", provider:"pollinations", upstream:"claude-fast", desc:"Writing and careful reasoning", badge:"Claude" },
+  { id:"pollinations/gemini", name:"Gemini via Pollinations", provider:"pollinations", upstream:"gemini", desc:"Long context and vision", badge:"Google", vision:true },
+  { id:"pollinations/deepseek", name:"DeepSeek", provider:"pollinations", upstream:"deepseek", desc:"Reasoning and coding", badge:"Reasoning" },
+  { id:"pollinations/qwen-coder", name:"Qwen Coder", provider:"pollinations", upstream:"qwen-coder", desc:"Coding specialist", badge:"Code" },
+  { id:"pollinations/mistral", name:"Mistral", provider:"pollinations", upstream:"mistral", desc:"Fast European model", badge:"Pollinations" },
+  { id:"pollinations/grok", name:"Grok", provider:"pollinations", upstream:"grok", desc:"Direct conversational style", badge:"xAI" },
+  { id:"pollinations/perplexity-fast", name:"Perplexity Sonar", provider:"pollinations", upstream:"perplexity-fast", desc:"Web aware answers", badge:"Search" },
 ];
-const GEMINI_MODELS = [
-  "gemini-2.5-flash",
-  "gemini-2.5-flash-lite"
-];
-const TEXT_MODELS = [...GROQ_MODELS, ...GEMINI_MODELS, ...POLLINATION_MODELS];
+if (MOCK) MODELS.push({ id:"mock", name:"Demo Model", provider:"mock", desc:"Local test model", badge:"Test", vision:true });
+const available = m => m.provider === "auto" ? MODELS.some(x => x.provider !== "auto" && available(x)) : m.provider === "mock" ? MOCK : Boolean(KEYS[m.provider]);
+const publicModels = () => MODELS.map(m => ({ ...m, available: available(m) }));
 
-// Analyze input to select best model
-function selectModel(messages, system) {
-  const allText = (system || "") + " " + messages.map(m => m.content || "").join(" ");
-  const length = allText.length;
-  const hasCode = /```|\bcode\b|function|class|import|const |let |var |coding|algorithm/i.test(allText);
-  const hasVision = /image|photo|picture|visual|chart|diagram|screenshot|vision/i.test(allText);
-  const hasCreative = /story|poem|creative|write|compose|imagine|describe/i.test(allText);
-  const hasWeb = /news|today|current|latest|weather|search|what.*is|trending/i.test(allText);
-  const hasTechnical = /debug|error|fix|issue|bug|solve|design|architecture|algorithm/i.test(allText);
-  const isComplex = /step|explain|analyze|compare|system design|deep dive|multi.*step|reasoning/i.test(allText);
-  const isSimple = !hasCode && !hasTechnical && length < 150;
+let db = { users:[], sessions:[], conversations:[], memories:[] };
+function loadDb(){
+  try { db = { ...db, ...JSON.parse(fs.readFileSync(DB_FILE,"utf8")) }; } catch {}
+  db.sessions = db.sessions.filter(s => s.expires > Date.now());
+}
+function saveDb(){
+  fs.mkdirSync(DATA_DIR,{recursive:true});
+  const tmp = DB_FILE + ".tmp";
+  fs.writeFileSync(tmp, JSON.stringify(db), {mode:0o600});
+  fs.renameSync(tmp, DB_FILE);
+}
+loadDb();
+const id = () => crypto.randomUUID();
+const now = () => new Date().toISOString();
+const hash = v => crypto.createHash("sha256").update(v).digest("hex");
+function passwordHash(password,salt=crypto.randomBytes(16).toString("hex")){
+  return { salt, hash:crypto.scryptSync(password,salt,64).toString("hex") };
+}
+function cleanText(v,max=12000){ return typeof v==="string" ? v.trim().slice(0,max) : ""; }
 
-  // Select appropriate Gemini model if available
-  if (GEMINI_KEY) {
-    if (isSimple) return "gemini-2.5-flash-lite";
-    if (isComplex) return "gemini-2.5-flash";
-    if (hasCode || hasTechnical) return "gemini-2.5-flash";
-    return "gemini-2.5-flash";
+app.disable("x-powered-by");
+app.set("trust proxy", 1);
+app.use((req,res,next)=>{
+  res.set({
+    "X-Content-Type-Options":"nosniff",
+    "X-Frame-Options":"SAMEORIGIN",
+    "Referrer-Policy":"same-origin",
+    "Permissions-Policy":"camera=(), microphone=(self), geolocation=()",
+    "Content-Security-Policy":"default-src 'self'; img-src 'self' data: blob: https:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; script-src 'self' 'unsafe-inline'; connect-src 'self'; media-src 'self' blob: data:",
+  });
+  next();
+});
+app.use(express.json({limit:"8mb"}));
+app.use(express.static(__dirname,{index:"index.html",extensions:["html"],setHeaders:(res,file)=>{ if(file.endsWith(".html")) res.set("Cache-Control","no-cache"); }}));
+
+const buckets = new Map();
+function rateLimit(key,limit,windowMs){
+  const t=Date.now(), arr=(buckets.get(key)||[]).filter(x=>t-x<windowMs);
+  arr.push(t); buckets.set(key,arr);
+  if (buckets.size>5000) buckets.clear();
+  return arr.length<=limit;
+}
+function parseCookies(req){
+  return Object.fromEntries(String(req.headers.cookie||"").split(";").map(x=>x.trim().split(/=(.*)/s).slice(0,2)).filter(x=>x[0]));
+}
+function setSession(req,res,user){
+  const token=crypto.randomBytes(32).toString("base64url");
+  db.sessions=db.sessions.filter(s=>s.userId!==user.id || s.expires>Date.now());
+  db.sessions.push({hash:hash(token),userId:user.id,expires:Date.now()+1000*60*60*24*90});
+  saveDb();
+  const secure=req.secure || req.headers["x-forwarded-proto"]==="https";
+  res.set("Set-Cookie",`${COOKIE}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${60*60*24*90}${secure?"; Secure":""}`);
+}
+function currentUser(req,res,create=true){
+  const token=parseCookies(req)[COOKIE];
+  const session=token && db.sessions.find(s=>s.hash===hash(token)&&s.expires>Date.now());
+  let user=session && db.users.find(u=>u.id===session.userId);
+  if(!user && create){
+    user={id:id(),username:null,memoryEnabled:true,created:now()};
+    db.users.push(user); setSession(req,res,user);
   }
+  return user;
+}
+const publicUser=u=>({id:u.id,username:u.username,guest:!u.username,memoryEnabled:u.memoryEnabled!==false});
+const ownConversation=(req,res)=>{
+  const user=currentUser(req,res);
+  const conv=db.conversations.find(c=>c.id===req.params.id&&c.userId===user.id);
+  if(!conv) res.status(404).json({error:"Conversation not found"});
+  return {user,conv};
+};
+const convSummary=c=>({id:c.id,title:c.title,model:c.model,pinned:!!c.pinned,archived:!!c.archived,created:c.created,updated:c.updated,messageCount:c.messages.length,preview:c.messages.at(-1)?.content?.slice(0,120)||""});
 
-  // Select appropriate Groq model
-  if (isSimple) return "llama-3.1-8b-instant";
-  if (hasVision) return "llama-4-scout-17b-16e-instruct";
-  if (hasCreative) return "llama-4-maverick-17b-128e-instruct";
-  if (hasWeb) return "compound-beta";
-  if (hasCode || hasTechnical) return "qwen/qwen3-32b";
-  if (isComplex) return "llama-3.3-70b-versatile";
-  return "qwen/qwen3-32b"; // Default
+app.get("/api/health",(req,res)=>res.json({ok:true,providers:Object.fromEntries(Object.entries(KEYS).map(([k,v])=>[k,Boolean(v)])),mock:MOCK}));
+app.get("/api/models",(req,res)=>res.json({models:publicModels(),configured:MODELS.some(m=>m.provider!=="auto"&&available(m))}));
+app.get("/api/me",(req,res)=>res.json({user:publicUser(currentUser(req,res))}));
+app.patch("/api/me",(req,res)=>{
+  const user=currentUser(req,res);
+  if(typeof req.body?.memoryEnabled==="boolean") user.memoryEnabled=req.body.memoryEnabled;
+  saveDb(); res.json({user:publicUser(user)});
+});
+app.post("/api/auth/register",(req,res)=>{
+  if(!rateLimit("auth:"+req.ip,20,60000)) return res.status(429).json({error:"Too many attempts. Try again in a minute."});
+  const username=cleanText(req.body?.username,40).toLowerCase(), password=String(req.body?.password||"");
+  if(!/^[a-z0-9_.-]{3,40}$/.test(username)) return res.status(400).json({error:"Username must be 3 to 40 letters, numbers, dot, dash or underscore."});
+  if(password.length<8) return res.status(400).json({error:"Password must be at least 8 characters."});
+  if(db.users.some(u=>u.username===username)) return res.status(409).json({error:"That username is already taken."});
+  const guest=currentUser(req,res);
+  const p=passwordHash(password);
+  guest.username=username; guest.salt=p.salt; guest.passwordHash=p.hash;
+  saveDb(); setSession(req,res,guest);
+  res.json({user:publicUser(guest)});
+});
+app.post("/api/auth/login",(req,res)=>{
+  if(!rateLimit("auth:"+req.ip,20,60000)) return res.status(429).json({error:"Too many attempts. Try again in a minute."});
+  const username=cleanText(req.body?.username,40).toLowerCase(), password=String(req.body?.password||"");
+  const user=db.users.find(u=>u.username===username);
+  if(!user || passwordHash(password,user.salt).hash!==user.passwordHash) return res.status(401).json({error:"Wrong username or password."});
+  const guest=currentUser(req,res,false);
+  if(guest && guest.id!==user.id && !guest.username){
+    for(const c of db.conversations) if(c.userId===guest.id) c.userId=user.id;
+    for(const m of db.memories) if(m.userId===guest.id) m.userId=user.id;
+    db.users=db.users.filter(u=>u.id!==guest.id);
+  }
+  setSession(req,res,user); res.json({user:publicUser(user)});
+});
+app.post("/api/auth/logout",(req,res)=>{
+  const token=parseCookies(req)[COOKIE];
+  if(token) db.sessions=db.sessions.filter(s=>s.hash!==hash(token));
+  saveDb(); res.set("Set-Cookie",`${COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`);
+  res.json({ok:true});
+});
+
+app.get("/api/conversations",(req,res)=>{
+  const user=currentUser(req,res), q=cleanText(req.query.q,100).toLowerCase();
+  let list=db.conversations.filter(c=>c.userId===user.id);
+  if(q) list=list.filter(c=>c.title.toLowerCase().includes(q)||c.messages.some(m=>m.content.toLowerCase().includes(q)));
+  list.sort((a,b)=>(b.pinned-a.pinned)||new Date(b.updated)-new Date(a.updated));
+  res.json({conversations:list.map(convSummary)});
+});
+app.post("/api/conversations",(req,res)=>{
+  const user=currentUser(req,res);
+  const conv={id:id(),userId:user.id,title:"New chat",model:cleanText(req.body?.model,100)||"auto",pinned:false,archived:false,messages:[],summary:"",created:now(),updated:now()};
+  db.conversations.unshift(conv); saveDb(); res.status(201).json({conversation:conv});
+});
+app.get("/api/conversations/:id",(req,res)=>{ const {conv}=ownConversation(req,res); if(conv) res.json({conversation:conv}); });
+app.patch("/api/conversations/:id",(req,res)=>{
+  const {conv}=ownConversation(req,res); if(!conv)return;
+  if(req.body?.title!==undefined) conv.title=cleanText(req.body.title,100)||"Untitled";
+  if(req.body?.model!==undefined) conv.model=cleanText(req.body.model,100)||"auto";
+  if(typeof req.body?.pinned==="boolean") conv.pinned=req.body.pinned;
+  if(typeof req.body?.archived==="boolean") conv.archived=req.body.archived;
+  conv.updated=now(); saveDb(); res.json({conversation:convSummary(conv)});
+});
+app.delete("/api/conversations/:id",(req,res)=>{
+  const {user,conv}=ownConversation(req,res); if(!conv)return;
+  db.conversations=db.conversations.filter(c=>c.id!==conv.id); saveDb(); res.json({ok:true});
+});
+
+app.get("/api/memories",(req,res)=>{
+  const user=currentUser(req,res);
+  res.json({memories:db.memories.filter(m=>m.userId===user.id).sort((a,b)=>new Date(b.updated)-new Date(a.updated))});
+});
+app.post("/api/memories",(req,res)=>{
+  const user=currentUser(req,res), text=cleanText(req.body?.text,500);
+  if(!text) return res.status(400).json({error:"Memory text is required."});
+  const memory={id:id(),userId:user.id,text,source:"manual",enabled:true,created:now(),updated:now()};
+  db.memories.unshift(memory); saveDb(); res.status(201).json({memory});
+});
+app.patch("/api/memories/:id",(req,res)=>{
+  const user=currentUser(req,res), memory=db.memories.find(m=>m.id===req.params.id&&m.userId===user.id);
+  if(!memory) return res.status(404).json({error:"Memory not found"});
+  if(req.body?.text!==undefined) memory.text=cleanText(req.body.text,500)||memory.text;
+  if(typeof req.body?.enabled==="boolean") memory.enabled=req.body.enabled;
+  memory.updated=now(); saveDb(); res.json({memory});
+});
+app.delete("/api/memories/:id",(req,res)=>{
+  const user=currentUser(req,res);
+  db.memories=db.memories.filter(m=>!(m.id===req.params.id&&m.userId===user.id)); saveDb(); res.json({ok:true});
+});
+
+function extractMemories(user,text){
+  if(user.memoryEnabled===false) return [];
+  const patterns=[
+    /(?:please\s+)?remember(?:\s+that)?\s+(.{3,220})/i,
+    /\bmy name is\s+([A-Za-z][A-Za-z .'-]{1,60})/i,
+    /\bmera naam\s+([A-Za-z][A-Za-z .'-]{1,60})/i,
+    /\bi (?:live|am from)\s+(?:in\s+)?(.{2,100})/i,
+    /\bi (?:like|love|prefer)\s+(.{2,140})/i,
+    /\bmujhe\s+(.{2,120}?)\s+pasand hai/i,
+  ];
+  const found=[];
+  for(const p of patterns){ if(found.length) break;
+    const m=text.match(p); if(!m) continue;
+    let value=m[1].replace(/[.!?]+$/,"").trim();
+    if(/my name is/i.test(m[0])) value=`User's name is ${value}`;
+    else if(/mera naam/i.test(m[0])) value=`User's name is ${value}`;
+    else if(/\bi (?:live|am from)/i.test(m[0])) value=`User lives in or is from ${value}`;
+    else if(/\bi (?:like|love|prefer)/i.test(m[0])) value=`User likes or prefers ${value}`;
+    else if(/mujhe/i.test(m[0])) value=`User likes ${value}`;
+    if(value.length>=3 && !db.memories.some(x=>x.userId===user.id&&x.text.toLowerCase()===value.toLowerCase())){
+      const memory={id:id(),userId:user.id,text:value.slice(0,500),source:"chat",enabled:true,created:now(),updated:now()};
+      db.memories.unshift(memory); found.push(memory);
+    }
+  }
+  db.memories=db.memories.filter((m,i,all)=>m.userId!==user.id || all.filter(x=>x.userId===user.id).indexOf(m)<200);
+  return found;
+}
+function chooseAuto(text,hasImage){
+  const order=hasImage
+    ? ["gemini-2.5-flash","meta-llama/llama-4-scout-17b-16e-instruct","pollinations/gemini","pollinations/openai"]
+    : /code|debug|function|bug|program|javascript|python|repo/i.test(text)
+      ? ["qwen/qwen3-32b","qwen/qwen3-coder:free","pollinations/qwen-coder","gemini-2.5-flash","llama-3.3-70b-versatile"]
+      : ["gemini-2.5-flash","llama-3.3-70b-versatile","pollinations/openai","meta-llama/llama-3.3-70b-instruct:free","llama-3.1-8b-instant"];
+  return MODELS.find(m=>order.includes(m.id)&&available(m)) || MODELS.find(m=>m.provider!=="auto"&&available(m));
+}
+function fallbackChain(model,text,hasImage){
+  const first=model.id==="auto"?chooseAuto(text,hasImage):model;
+  if(!first) return [];
+  const rest=MODELS.filter(m=>m.provider!=="auto"&&m.id!==first.id&&available(m)&&(!hasImage||m.vision));
+  return [first,...rest].slice(0,4);
+}
+function providerMessages(conv,user){
+  const memories=user.memoryEnabled===false?[]:db.memories.filter(m=>m.userId===user.id&&m.enabled).slice(0,40);
+  const older=conv.messages.slice(0,-30).filter(m=>m.role==="user").map(m=>m.content.slice(0,180)).slice(-8);
+  const system=[
+    "You are Oakawol AI, a premium helpful assistant. Answer in the user's language, including Hinglish when they use it. Be clear, warm and useful. Use Markdown when it helps. Never claim a tool or web search was used unless the selected model actually provides it.",
+    memories.length?`Persistent memory about this user:\n${memories.map(m=>"- "+m.text).join("\n")}`:"",
+    older.length?`Earlier in this conversation the user discussed: ${older.join(" | ")}`:"",
+  ].filter(Boolean).join("\n\n");
+  const messages=conv.messages.slice(-30).map(m=>{
+    const atts=m.attachments||[];
+    const textParts=[m.content,...atts.filter(a=>a.text).map(a=>`\n\n[Attached file: ${a.name}]\n${a.text.slice(0,12000)}`)].join("");
+    const images=atts.filter(a=>a.dataUrl?.startsWith("data:image/"));
+    if(m.role==="user"&&images.length) return {role:m.role,content:[{type:"text",text:textParts},...images.map(a=>({type:"image_url",image_url:{url:a.dataUrl}}))]};
+    return {role:m.role,content:textParts};
+  });
+  return {system,messages};
+}
+async function* streamOpenAI(url,key,model,system,messages,signal,extraHeaders={}){
+  const r=await fetch(url,{method:"POST",signal,headers:{"Content-Type":"application/json",Authorization:`Bearer ${key}`,...extraHeaders},
+    body:JSON.stringify({model,messages:[{role:"system",content:system},...messages],temperature:0.7,max_tokens:4096,stream:true,stream_options:{include_usage:true}})});
+  if(!r.ok) throw new Error(`${r.status} ${(await r.text()).slice(0,300)}`);
+  yield* parseSse(r,json=>{
+    const delta=json.choices?.[0]?.delta||{};
+    return {text:delta.content||delta.reasoning_content||"",usage:json.usage};
+  });
+}
+async function* streamGemini(model,system,messages,signal){
+  const contents=messages.map(m=>{
+    const parts=[];
+    if(Array.isArray(m.content)) for(const p of m.content){
+      if(p.type==="text") parts.push({text:p.text});
+      if(p.type==="image_url"){ const match=p.image_url.url.match(/^data:([^;]+);base64,(.+)$/); if(match) parts.push({inlineData:{mimeType:match[1],data:match[2]}}); }
+    } else parts.push({text:m.content});
+    return {role:m.role==="assistant"?"model":"user",parts};
+  });
+  const r=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`,{
+    method:"POST",signal,headers:{"Content-Type":"application/json","x-goog-api-key":KEYS.gemini},
+    body:JSON.stringify({systemInstruction:{parts:[{text:system}]},contents,generationConfig:{temperature:0.7,maxOutputTokens:4096}})
+  });
+  if(!r.ok) throw new Error(`${r.status} ${(await r.text()).slice(0,300)}`);
+  yield* parseSse(r,json=>({text:(json.candidates?.[0]?.content?.parts||[]).map(p=>p.text||"").join(""),
+    usage:json.usageMetadata?{prompt_tokens:json.usageMetadata.promptTokenCount||0,completion_tokens:json.usageMetadata.candidatesTokenCount||0,total_tokens:json.usageMetadata.totalTokenCount||0}:undefined}));
+}
+async function* parseSse(response,map){
+  const reader=response.body.getReader(), decoder=new TextDecoder(); let buffer="";
+  while(true){
+    const {done,value}=await reader.read(); if(done)break;
+    buffer+=decoder.decode(value,{stream:true});
+    const lines=buffer.split("\n"); buffer=lines.pop();
+    for(const line of lines){
+      const data=line.trim().replace(/^data:\s*/,"");
+      if(!data||data==="[DONE]") continue;
+      try{ const out=map(JSON.parse(data)); if(out.text||out.usage) yield out; }catch{}
+    }
+  }
+}
+async function* streamModel(model,system,messages,signal){
+  if(model.provider==="mock"){
+    const last=messages.at(-1), text=Array.isArray(last?.content)?last.content.find(x=>x.type==="text")?.text:last?.content;
+    const reply=`Demo reply. I received: **${String(text||"").slice(0,180)}**\n\nStreaming, memory and history are working in this local test.`;
+    for(const part of reply.match(/.{1,24}/gs)||[]){ await new Promise(r=>setTimeout(r,15)); yield {text:part}; }
+    yield {usage:{prompt_tokens:20,completion_tokens:30,total_tokens:50}};
+  } else if(model.provider==="groq") yield* streamOpenAI("https://api.groq.com/openai/v1/chat/completions",KEYS.groq,model.id,system,messages,signal);
+  else if(model.provider==="openrouter") yield* streamOpenAI("https://openrouter.ai/api/v1/chat/completions",KEYS.openrouter,model.id,system,messages,signal,{"HTTP-Referer":"https://oakawol.online/multi-ai-model/","X-Title":"Oakawol AI"});
+  else if(model.provider==="pollinations") yield* streamOpenAI("https://gen.pollinations.ai/v1/chat/completions",KEYS.pollinations,model.upstream||model.id,system,messages,signal);
+  else if(model.provider==="gemini") yield* streamGemini(model.id,system,messages,signal);
 }
 
-// Get fallback chain for model selection
-function getModelFallbackChain(selectedModel) {
-  if (isOpenRouterModel(selectedModel)) {
-    return Array.from(new Set([
-      selectedModel,
-      ...OPENROUTER_MODELS.filter(model => model !== selectedModel),
-      ...GROQ_MODELS
-    ]));
+app.post("/api/chat/stream",async(req,res)=>{
+  const user=currentUser(req,res);
+  if(!rateLimit("chat:"+user.id,40,60000)) return res.status(429).json({error:"Too many messages. Wait a minute and try again."});
+  let conv=db.conversations.find(c=>c.id===req.body?.conversationId&&c.userId===user.id);
+  if(!conv){
+    conv={id:id(),userId:user.id,title:"New chat",model:"auto",pinned:false,archived:false,messages:[],summary:"",created:now(),updated:now()};
+    db.conversations.unshift(conv);
   }
-
-  if (isPollinationModel(selectedModel)) {
-    return Array.from(new Set([
-      selectedModel,
-      ...POLLINATION_MODELS.filter(model => model !== selectedModel),
-      ...GROQ_MODELS
-    ]));
-  }
-
-  // Gemini fallback chain
-  if (isGeminiModel(selectedModel)) {
-    const geminiChain = {
-      "gemini-2.5-flash": ["gemini-2.5-flash", "gemini-2.5-flash-lite"],
-      "gemini-2.5-flash-lite": ["gemini-2.5-flash-lite", "gemini-2.5-flash"]
-    };
-    return geminiChain[selectedModel] || GEMINI_MODELS;
-  }
-
-  // Groq fallback chain
-  const groqChain = {
-    "llama-3.1-8b-instant": ["llama-3.1-8b-instant", "mistral-saba-24b", "qwen/qwen3-32b", "llama-3.3-70b-versatile"],
-    "qwen/qwen3-32b": ["qwen/qwen3-32b", "llama-3.3-70b-versatile", "gemma2-9b-it", "llama-3.1-8b-instant"],
-    "llama-3.3-70b-versatile": ["llama-3.3-70b-versatile", "qwen/qwen3-32b", "llama-4-maverick-17b-128e-instruct"],
-    "llama-4-scout-17b-16e-instruct": ["llama-4-scout-17b-16e-instruct", "llama-3.3-70b-versatile", "llama-4-maverick-17b-128e-instruct"],
-    "llama-4-maverick-17b-128e-instruct": ["llama-4-maverick-17b-128e-instruct", "llama-3.3-70b-versatile", "qwen/qwen3-32b"],
-    "moonshotai/kimi-k2-instruct": ["moonshotai/kimi-k2-instruct", "qwen/qwen3-32b", "llama-3.3-70b-versatile"],
-    "mistral-saba-24b": ["mistral-saba-24b", "qwen/qwen3-32b", "llama-3.1-8b-instant"],
-    "gemma2-9b-it": ["gemma2-9b-it", "qwen/qwen3-32b", "llama-3.1-8b-instant"],
-    "compound-beta": ["compound-beta", "compound-beta-mini", "qwen/qwen3-32b"],
-    "compound-beta-mini": ["compound-beta-mini", "compound-beta", "qwen/qwen3-32b"]
-  };
-  return groqChain[selectedModel] || GROQ_MODELS;
-}
-
-// Call appropriate API based on model type
-async function callChatAPI(model, body) {
-  if (isGeminiModel(model)) {
-    return callGeminiAPI(model, body);
-  } else if (isOpenRouterModel(model)) {
-    return callOpenRouterAPI(model, body);
-  } else if (isPollinationModel(model)) {
-    return callPollinationAPI(model, body);
+  const mode=req.body?.mode;
+  if(mode==="regenerate"){
+    while(conv.messages.length&&conv.messages.at(-1).role==="assistant") conv.messages.pop();
+  } else if(mode==="edit"){
+    const idx=conv.messages.findIndex(m=>m.id===req.body?.messageId&&m.role==="user");
+    if(idx<0) return res.status(404).json({error:"Message not found"});
+    conv.messages=conv.messages.slice(0,idx);
+    conv.messages.push({id:id(),role:"user",content:cleanText(req.body?.content),attachments:sanitizeAttachments(req.body?.attachments),created:now()});
   } else {
-    return callGroqAPI(model, body);
+    const content=cleanText(req.body?.content), attachments=sanitizeAttachments(req.body?.attachments);
+    if(!content&&!attachments.length) return res.status(400).json({error:"Write a message or attach a file."});
+    conv.messages.push({id:id(),role:"user",content,attachments,created:now()});
   }
-}
+  const lastUser=[...conv.messages].reverse().find(m=>m.role==="user");
+  if(!lastUser) return res.status(400).json({error:"Nothing to answer yet."});
+  if(conv.title==="New chat") conv.title=(lastUser.content||lastUser.attachments?.[0]?.name||"New chat").replace(/\s+/g," ").slice(0,64);
+  const requested=MODELS.find(m=>m.id===req.body?.model)||MODELS[0];
+  conv.model=requested.id; conv.updated=now();
+  const learned=extractMemories(user,lastUser.content||"");
+  saveDb();
 
-// Call Groq API
-async function callGroqAPI(model, body) {
-  // Groq supports system role, add it to messages array
-  const messages = [];
-  if (body.system) {
-    messages.push({ role: "system", content: body.system });
+  const hasImage=Boolean(lastUser.attachments?.some(a=>a.dataUrl));
+  const chain=fallbackChain(requested,lastUser.content||"",hasImage);
+  res.set({"Content-Type":"text/event-stream","Cache-Control":"no-cache, no-transform","Connection":"keep-alive","X-Accel-Buffering":"no"});
+  const send=(event,data)=>res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+  send("meta",{conversation:convSummary(conv),learned});
+  if(!chain.length){
+    send("error",{error:"No AI provider key is configured yet. Add GROQ_KEY, GEMINI_KEY, OPENROUTER_KEY or POLLINATION_KEY on the server, then restart multi-ai."});
+    return res.end();
   }
-  messages.push(...body.messages);
-
-  const requestBody = {
-    model: body.model,
-    messages: messages,
-    temperature: body.temperature,
-    max_tokens: body.max_tokens
-  };
-
-  // Enable reasoning for supported models
-  if (model === 'qwen/qwen3-32b') {
-    requestBody.reasoning_format = 'raw';
-  }
-
-  return await fetch(`${GROQ_BASE}/chat/completions`, {
-    method: "POST",
-    headers: { 
-      "Content-Type": "application/json",
-      "Authorization": `Bearer ${GROQ_KEY}`
-    },
-    body: JSON.stringify(requestBody)
-  });
-}
-
-// Call OpenRouter API
-async function callOpenRouterAPI(model, body) {
-  const messages = [];
-  if (body.system) {
-    messages.push({ role: "system", content: body.system });
-  }
-  messages.push(...body.messages);
-
-  const requestBody = {
-    model: body.model,
-    messages: messages,
-    temperature: body.temperature,
-    max_tokens: body.max_tokens
-  };
-
-  if (!OPENROUTER_KEY) {
-    throw new Error("OPENROUTER_KEY is not configured");
-  }
-
-  return await fetch(`${OPENROUTER_BASE}/chat/completions`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "Authorization": `Bearer ${OPENROUTER_KEY}`,
-      "HTTP-Referer": `http://localhost:${PORT}`,
-      "X-Title": "Oakawol AI"
-    },
-    body: JSON.stringify(requestBody)
-  });
-}
-
-// Call Gemini API
-async function callGeminiAPI(model, body) {
-  // Gemini doesn't support system role, so prepend to first user message
-  const messages = body.messages;
-  let contents;
-  
-  if (body.system) {
-    // Find first user message and prepend system prompt
-    const firstUserIdx = messages.findIndex(m => m.role === "user");
-    if (firstUserIdx !== -1) {
-      const newMessages = [...messages];
-      newMessages[firstUserIdx] = {
-        ...newMessages[firstUserIdx],
-        content: `${body.system}\n\n${newMessages[firstUserIdx].content}`
-      };
-      contents = newMessages.map(msg => ({
-        role: msg.role === "user" ? "user" : "model",
-        parts: [{ text: msg.content }]
-      }));
-    } else {
-      // No user message, prepend system as user message
-      contents = [
-        { role: "user", parts: [{ text: body.system }] },
-        ...messages.map(msg => ({
-          role: msg.role === "user" ? "user" : "model",
-          parts: [{ text: msg.content }]
-        }))
-      ];
-    }
-  } else {
-    contents = messages.map(msg => ({
-      role: msg.role === "user" ? "user" : "model",
-      parts: [{ text: msg.content }]
-    }));
-  }
-
-  const geminiBody = {
-    contents: contents,
-    generationConfig: {
-      temperature: body.temperature,
-      maxOutputTokens: body.max_tokens
-    }
-  };
-
-  return await fetch(`${GEMINI_BASE}/${model}:generateContent?key=${GEMINI_KEY}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(geminiBody)
-  });
-}
-
-// Transform Gemini response to OpenAI format
-function transformGeminiResponse(geminiData) {
-  // Handle empty or malformed response
-  if (!geminiData.candidates || geminiData.candidates.length === 0) {
-    return {
-      choices: [{
-        message: {
-          role: "assistant",
-          content: "No response generated"
-        },
-        finish_reason: "error"
-      }],
-      usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 }
-    };
-  }
-
-  const firstContent = geminiData.candidates[0]?.content?.parts?.[0]?.text || "";
-  if (!firstContent) {
-    return {
-      choices: [{
-        message: {
-          role: "assistant",
-          content: "Empty response from model"
-        },
-        finish_reason: "error"
-      }],
-      usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 }
-    };
-  }
-
-  return {
-    choices: [{
-      message: {
-        role: "assistant",
-        content: firstContent
-      },
-      finish_reason: geminiData.candidates[0]?.finishReason || "stop"
-    }],
-    usage: {
-      prompt_tokens: geminiData.usageMetadata?.promptTokenCount || 0,
-      completion_tokens: geminiData.usageMetadata?.candidatesTokenCount || 0,
-      total_tokens: geminiData.usageMetadata?.totalTokenCount || 0
-    }
-  };
-}
-
-function extractOpenRouterThinking(message) {
-  if (!message) {
-    return "";
-  }
-
-  if (typeof message.reasoning === "string" && message.reasoning.trim()) {
-    return message.reasoning.trim();
-  }
-
-  const reasoningDetails = message.reasoning_details;
-  if (Array.isArray(reasoningDetails)) {
-    const text = reasoningDetails
-      .map(detail => detail?.text || detail?.reasoning || "")
-      .filter(Boolean)
-      .join("\n");
-    if (text.trim()) {
-      return text.trim();
-    }
-  }
-
-  return "";
-}
-
-// Transform OpenRouter response to OpenAI format
-function transformOpenRouterResponse(openRouterData) {
-  const firstChoice = openRouterData?.choices?.[0];
-  const message = firstChoice?.message || {};
-  const reasoning = extractOpenRouterThinking(message);
-  const content = typeof message.content === "string" ? message.content.trim() : "";
-
-  if (!content && !reasoning) {
-    return {
-      choices: [{
-        message: {
-          role: "assistant",
-          content: "Empty response from model"
-        },
-        finish_reason: firstChoice?.finish_reason || "error"
-      }],
-      usage: openRouterData?.usage || { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 }
-    };
-  }
-
-  const combinedContent = reasoning
-    ? content
-      ? `<think>${reasoning}</think>\n\n${content}`
-      : `<think>${reasoning}</think>`
-    : content;
-
-  return {
-    ...openRouterData,
-    choices: [{
-      ...firstChoice,
-      message: {
-        ...message,
-        role: "assistant",
-        content: combinedContent
+  const controller=new AbortController();
+  const timeout=setTimeout(()=>controller.abort(),120000);
+  req.on("close",()=>controller.abort());
+  let full="", usage=null, used=null, lastError=null;
+  for(const model of chain){
+    try{
+      full=""; usage=null;
+      const {system,messages}=providerMessages(conv,user);
+      for await(const chunk of streamModel(model,system,messages,controller.signal)){
+        if(chunk.usage) usage=chunk.usage;
+        if(chunk.text){ if(!full) send("model",{model:model.id,name:model.name}); full+=chunk.text; send("token",{text:chunk.text}); }
       }
-    }]
-  };
-}
-
-// Call Pollination API (OpenAI-compatible chat completions)
-async function callPollinationAPI(model, body) {
-  if (!POLLINATION_KEY) {
-    throw new Error("POLLINATION_KEY is not configured");
-  }
-
-  // Lazy-load Pollinations model list (no auth required for model discovery)
-  if (!global.POLL_MODEL_INDEX) {
-    try {
-      const metaUrl = `${POLLINATION_BASE.replace(/\/$/, '')}/v1/models`;
-      console.log(`📡 Fetching Pollinations model list -> ${metaUrl}`);
-      const r = await fetch(metaUrl);
-      const json = await r.json();
-      const index = {};
-      if (Array.isArray(json.data)) {
-        for (const m of json.data) {
-          // primary id
-          if (m.id) index[m.id] = { id: m.id, aliases: m.aliases || [] };
-          // aliases
-          if (Array.isArray(m.aliases)) {
-            for (const a of m.aliases) index[a] = { id: m.id, aliases: m.aliases };
-          }
-        }
-      } else if (Array.isArray(json)) {
-        for (const m of json) {
-          const id = m.name || m.id;
-          if (!id) continue;
-          index[id] = { id, aliases: m.aliases || [] };
-          if (Array.isArray(m.aliases)) {
-            for (const a of m.aliases) index[a] = { id, aliases: m.aliases };
-          }
-        }
-      }
-      global.POLL_MODEL_INDEX = index;
-      try{ fs.appendFileSync('poll_response.log', `${new Date().toISOString()} POLL_MODELS_LOADED count=${Object.keys(index).length}\n`); }catch(e){}
-    } catch (e) {
-      console.warn('⚠️ Failed to fetch Pollinations model list:', e && e.message);
-      global.POLL_MODEL_INDEX = {};
+      if(full.trim()){ used=model; break; }
+      throw new Error("Empty response");
+    }catch(e){
+      lastError=e;
+      if(controller.signal.aborted) break;
+      if(full) break;
+      console.warn("Provider failed",model.provider,model.id,String(e.message||e).slice(0,180));
     }
   }
-
-  // Resolve model alias: allow our internal names like 'pollination/amazon-nova-micro'
-  let desired = body.model || model || '';
-  // strip optional prefix
-  if (desired.startsWith('pollination/')) desired = desired.replace(/^pollination\//, '');
-
-  // Try explicit overrides first (map internal names to Pollinations ids)
-  const shortDesired = desired.replace(/^pollination\//, '');
-  let resolved = null;
-  if (POLLINATION_ALIAS_OVERRIDES[shortDesired]) {
-    resolved = POLLINATION_ALIAS_OVERRIDES[shortDesired];
+  clearTimeout(timeout);
+  if(full.trim()){
+    const message={id:id(),role:"assistant",content:full,model:used?.id||requested.id,usage,created:now()};
+    conv.messages.push(message); conv.updated=now(); saveDb();
+    send("done",{message,conversation:convSummary(conv),usage});
+  } else if(!controller.signal.aborted){
+    send("error",{error:"All configured models are unavailable right now. Check the provider key, quota and model name, then try again.",detail:String(lastError?.message||"").slice(0,180)});
   }
-
-  // Try exact alias or id match
-  const idx = global.POLL_MODEL_INDEX || {};
-  if (!resolved && idx[desired]) resolved = desired; // alias maps to index entry (alias key)
-  // if desired matches an index entry's id (value.id)
-  if (!resolved) {
-    for (const k of Object.keys(idx)) {
-      if (idx[k].id === desired) { resolved = idx[k].id; break; }
-    }
-  }
-  // fuzzy match: find alias containing token
-  if (!resolved) {
-    const token = desired.toLowerCase();
-    for (const k of Object.keys(idx)) {
-      if (k.toLowerCase().includes(token) || (idx[k].id && idx[k].id.toLowerCase().includes(token))) {
-        resolved = idx[k].id; break;
-      }
-    }
-  }
-  // fallback to 'openai' if unresolved
-  if (!resolved) resolved = desired; // let Pollinations return error if truly invalid
-
-  const messages = [];
-  if (body.system) messages.push({ role: "system", content: body.system });
-  messages.push(...(body.messages || []));
-
-  const requestBody = {
-    model: resolved,
-    messages: messages,
-    temperature: body.temperature,
-    max_tokens: body.max_tokens
-  };
-
-  const url = `${POLLINATION_BASE.replace(/\/$/, '')}/v1/chat/completions`;
-  console.log(`📡 Pollination request -> ${url} (requested=${model} resolved=${resolved})`);
-
-  const r = await fetch(url, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "Authorization": `Bearer ${POLLINATION_KEY}`
-    },
-    body: JSON.stringify(requestBody)
-  });
-
-  const text = await r.text();
-  try{ fs.appendFileSync('poll_response.log', `${new Date().toISOString()} ENDPOINT=/v1/chat/completions REQUESTED=${model} RESOLVED=${resolved} STATUS=${r.status} BODY=${text}\n`); }catch(e){}
-
-  return {
-    ok: r.ok,
-    status: r.status,
-    json: async () => { try { return JSON.parse(text); } catch (e) { return { raw: text }; } },
-    text: async () => text
-  };
-}
-
-function transformPollinationResponse(data) {
-  if (data.choices) return data;
-  const text = data.output_text || data.result || (typeof data === 'string' ? data : JSON.stringify(data));
-  return {
-    choices: [{
-      message: { role: 'assistant', content: String(text) }
-    }],
-    usage: data.usage || { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 }
-  };
-}
-
-// Sleep utility for rate-limit handling
-function sleep(ms) {
-  return new Promise(resolve => setTimeout(resolve, ms));
-}
-
-app.post("/api/chat", async (req, res) => {
-  const { messages, max_tokens, temperature, system, model } = req.body;
-
-  console.log('🛰️ Incoming /api/chat model param:', model);
-  try{
-    fs.appendFileSync('poll_debug.log', `${new Date().toISOString()} INCOMING_MODEL=${model}\n`);
-  }catch(e){}
-
-  // Input validation
-  if (!messages || !Array.isArray(messages) || messages.length === 0) {
-    return res.status(400).json({ error: "messages array is required and must not be empty" });
-  }
-
-  for (const msg of messages) {
-    if (!msg.role || !msg.content || typeof msg.content !== "string") {
-      return res.status(400).json({ error: "Each message must have role and content (string)" });
-    }
-  }
-
-  // Validate token limits
-  const finalMaxTokens = Math.min(max_tokens || 2048, 8192);
-  const finalTemp = Math.max(0, Math.min(temperature ?? 0.7, 2));
-
-  // Use user-selected model if provided, otherwise auto-select
-  const selectedModel = model || selectModel(messages, system);
-  console.log('🧭 Selected model after auto-select:', selectedModel);
-  try{
-    fs.appendFileSync('poll_debug.log', `${new Date().toISOString()} SELECTED_MODEL=${selectedModel}\n`);
-  }catch(e){}
-  const modelsToTry = getModelFallbackChain(selectedModel);
-
-  for (const model of modelsToTry) {
-    let retries = 0;
-    while (retries < 2) {
-      try {
-        console.log(`📤 ${retries === 0 ? "Primary" : "Retry"} Trying: ${model}`);
-        const body = {
-          model: model,
-          messages: messages,
-          system: system,
-          temperature: finalTemp,
-          max_tokens: finalMaxTokens
-        };
-
-        const r = await callChatAPI(model, body);
-
-        console.log(`📥 ${model} → status ${r.status}`);
-        let data = await r.json();
-
-        // Check for rate limiting first
-        if (r.status === 429 || r.status === 503 || r.status === 502) {
-          if (retries === 0) {
-            console.log(`⚠️  ${model} rate limited, waiting 2s and retrying...`);
-            await sleep(2000);
-            retries++;
-            continue;
-          }
-          console.log(`⚠️  ${model} still rate limited after retry, trying next model...`);
-          break;
-        }
-
-        // Check for API errors
-        if (data.error || data.code) {
-          const errMsg = data?.error?.message || data?.error || data?.code || JSON.stringify(data);
-          console.log(`❌ API error: ${errMsg}`);
-          // Break to try next model
-          break;
-        }
-
-        // Transform provider-specific responses to OpenAI format
-        if (isGeminiModel(model) && data.candidates) {
-          data = transformGeminiResponse(data);
-        } else if (isOpenRouterModel(model) && data.choices) {
-          data = transformOpenRouterResponse(data);
-        } else if (isPollinationModel(model)) {
-          data = transformPollinationResponse(data);
-        }
-
-        // Check for valid response
-        if (r.status === 200 && data.choices && data.choices.length > 0) {
-          console.log(`✅ Success with ${model}`);
-          return res.json({ ...data, _model_used: model });
-        }
-
-        // Unhandled response format
-        if (r.status >= 400) {
-          console.log(`⚠️  ${model} returned status ${r.status}, trying next...`);
-          break;
-        }
-      } catch (e) {
-        console.error(`❌ ${model} threw:`, e.message);
-        break;
-      }
-    }
-  }
-  res.status(503).json({ error: "All models unavailable. Please try again later." });
+  res.end();
 });
-
-app.post("/api/image", async (req, res) => {
-  const { prompt, model, size, n } = req.body || {};
-
-  if (!prompt || typeof prompt !== 'string' || prompt.trim().length === 0) {
-    return res.status(400).json({ error: 'prompt (string) is required' });
-  }
-
-  // If Pollination is configured, attempt to use it for image generation
-  if (POLLINATION_KEY) {
-    try {
-      const r = await callPollinationImageAPI(model || 'midijourney', { prompt, size, n: n || 1 });
-
-      // If binary image returned, stream it
-      const contentType = r.headers && r.headers.get ? r.headers.get('content-type') : null;
-      if (contentType && contentType.startsWith('image/')) {
-        const buf = await r.arrayBuffer();
-        res.set('Content-Type', contentType);
-        return res.send(Buffer.from(buf));
-      }
-
-      // Try to parse JSON with image URLs or base64
-      let json;
-      try { json = await r.json(); } catch (e) { json = null; }
-
-      // Common shapes: { data: [{ url }] } or { outputs: [{b64_json}] }
-      if (json) {
-        // Convert base64 outputs to data URLs when present
-        if (Array.isArray(json.data) && json.data.length > 0) {
-          const mapped = json.data.map(d => ({ url: d.url, b64_json: d.b64_json }));
-          return res.json({ ok: true, provider: 'pollination', model: model, data: mapped });
-        }
-        if (Array.isArray(json.outputs) && json.outputs.length > 0) {
-          const mapped = json.outputs.map(o => o.b64_json ? `data:image/png;base64,${o.b64_json}` : o.url || o.path || o.id);
-          return res.json({ ok: true, provider: 'pollination', model: model, outputs: mapped });
-        }
-
-        // Fallback: return raw JSON
-        return res.json({ ok: r.ok, status: r.status, body: json });
-      }
-
-      // If we reached here, return raw text
-      const text = await r.text();
-      return res.status(r.status).send(text);
-    } catch (e) {
-      console.error('❌ Pollination image generation failed:', e && e.message);
-      return res.status(500).json({ error: `Pollination image generation failed: ${e.message}` });
-    }
-  }
-
-  return res.status(501).json({ error: "Image generation not configured. Set POLLINATION_KEY to enable." });
-});
-
-// Pollination image helper: tries several common image endpoints until one succeeds
-async function callPollinationImageAPI(model, body) {
-  if (!POLLINATION_KEY) throw new Error('POLLINATION_KEY is not configured');
-
-  // Ensure model index is loaded (reuse same lazy-loading logic as chat)
-  if (!global.POLL_MODEL_INDEX) {
-    try {
-      const metaUrl = `${POLLINATION_BASE.replace(/\/$/, '')}/v1/models`;
-      const r = await fetch(metaUrl);
-      const json = await r.json();
-      const index = {};
-      if (Array.isArray(json.data)) {
-        for (const m of json.data) {
-          if (m.id) index[m.id] = { id: m.id, aliases: m.aliases || [] };
-          if (Array.isArray(m.aliases)) for (const a of m.aliases) index[a] = { id: m.id, aliases: m.aliases };
-        }
-      } else if (Array.isArray(json)) {
-        for (const m of json) {
-          const id = m.name || m.id; if (!id) continue;
-          index[id] = { id, aliases: m.aliases || [] };
-          if (Array.isArray(m.aliases)) for (const a of m.aliases) index[a] = { id, aliases: m.aliases };
-        }
-      }
-      global.POLL_MODEL_INDEX = index;
-    } catch (e) {
-      global.POLL_MODEL_INDEX = {};
-    }
-  }
-
-  let desired = model || '';
-  if (desired.startsWith('pollination/')) desired = desired.replace(/^pollination\//, '');
-  const shortDesired = desired.replace(/^pollination\//, '');
-  let resolved = null;
-  if (POLLINATION_ALIAS_OVERRIDES[shortDesired]) resolved = POLLINATION_ALIAS_OVERRIDES[shortDesired];
-  const idx = global.POLL_MODEL_INDEX || {};
-  if (!resolved && idx[desired]) resolved = desired;
-  if (!resolved) {
-    for (const k of Object.keys(idx)) {
-      if (idx[k].id === desired) { resolved = idx[k].id; break; }
-    }
-  }
-  if (!resolved) {
-    const token = desired.toLowerCase();
-    for (const k of Object.keys(idx)) {
-      if (k.toLowerCase().includes(token) || (idx[k].id && idx[k].id.toLowerCase().includes(token))) { resolved = idx[k].id; break; }
-    }
-  }
-  if (!resolved) resolved = desired || 'midijourney';
-
-  const endpoints = ['/v1/images/generate','/v1/images/generations','/v1/images','/v1/images/create'];
-  const requestBody = { model: resolved, prompt: body.prompt, size: body.size, n: body.n || 1 };
-
-  for (const ep of endpoints) {
-    const url = `${POLLINATION_BASE.replace(/\/$/, '')}${ep}`;
-    try {
-      const r = await fetch(url, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${POLLINATION_KEY}`
-        },
-        body: JSON.stringify(requestBody)
-      });
-
-      if (r.ok || r.status === 400 || r.status === 422) return r; // return for further handling
-    } catch (e) {
-      // try next endpoint
-    }
-  }
-  throw new Error('No Pollination image endpoints responded successfully');
+function sanitizeAttachments(value){
+  if(!Array.isArray(value)) return [];
+  return value.slice(0,4).map(a=>({
+    name:cleanText(a?.name,120)||"attachment",
+    type:cleanText(a?.type,80),
+    size:Math.min(Number(a?.size)||0,10*1024*1024),
+    text:cleanText(a?.text,30000),
+    dataUrl:typeof a?.dataUrl==="string"&&a.dataUrl.startsWith("data:image/")&&a.dataUrl.length<3_000_000?a.dataUrl:"",
+  })).filter(a=>a.text||a.dataUrl);
 }
+app.use("/api",(req,res)=>res.status(404).json({error:"API route not found"}));
+app.get("*",(req,res)=>res.sendFile(path.join(__dirname,"index.html")));
+app.use((err,req,res,next)=>res.status(err.status||500).json({error:err.type==="entity.too.large"?"Attachment is too large.":"Something went wrong."}));
 
-app.post("/api/tts", async (req, res) => {
-  const { text } = req.body;
-  
-  if (!text || typeof text !== "string" || text.trim().length === 0) {
-    return res.status(400).json({ error: "text field is required" });
-  }
-
-  if (!GROQ_KEY) {
-    return res.status(503).json({ error: "TTS service unavailable - GROQ_KEY not configured" });
-  }
-
-  try {
-    const r = await fetch(`${GROQ_BASE}/chat/completions`, {
-      method: "POST",
-      headers: { 
-        "Content-Type": "application/json",
-        "Authorization": `Bearer ${GROQ_KEY}`
-      },
-      body: JSON.stringify({ 
-        model: "whisper-large-v3-turbo",
-        messages: [{ role: "user", content: text }] 
-      })
-    });
-    
-    if (!r.ok) {
-      const error = await r.json();
-      return res.status(r.status).json({ error: error.error?.message || "TTS request failed" });
-    }
-    
-    const buf = await r.arrayBuffer();
-    res.set("Content-Type", "audio/mpeg");
-    res.send(Buffer.from(buf));
-  } catch (e) {
-    res.status(500).json({ error: `TTS processing failed: ${e.message}` });
-  }
-});
-
-app.listen(PORT, () => {
-  console.log(`\n✅  Vibe Studio 2 → http://localhost:${PORT}`);
-  console.log(`🤖 Groq: 10 models (8B/24B/32B/70B/Scout/Maverick/Kimi/Gemma/Compound)`);
-  console.log(`🔷 Gemini: 5 models (3.1-lite/2.5-flash/2.5-pro/2.5-lite/3-preview)`);
-  console.log(`🔍 Pollination: flux, nova, perplexity, deepseek, claude (via Pollination)`);
-  console.log(`⚡ Smart routing: Vision → Scout | Creative → Maverick | Code → Qwen | Web → Compound\n`);
-});
+if(require.main===module){
+  app.listen(PORT,()=>console.log(`Oakawol AI listening on ${PORT}; providers: ${Object.entries(KEYS).filter(([,v])=>v).map(([k])=>k).join(", ")||"none configured"}`));
+}
+module.exports={app,MODELS,extractMemories};

@@ -1,56 +1,38 @@
-<div align="center">
+# Oakawol AI
 
-<img width="100%" src="https://capsule-render.vercel.app/api?type=waving&color=0:0d1117,50:7c3aed,100:06b6d4&height=220&section=header&text=MULTI%20AI&fontSize=72&fontColor=ffffff&animation=fadeIn&fontAlignY=38&desc=many%20models%20walk%20in.%20one%20interface%20walks%20out.&descAlignY=60" alt="Multi AI" />
+Many models. One premium chat. One persistent memory.
 
-**Many models walk in. One interface walks out.**
+## Features
 
-<img src="https://img.shields.io/badge/JavaScript-F7DF1E?style=flat-square&logo=javascript&logoColor=black" alt="JavaScript" />
-<img src="https://img.shields.io/badge/Node.js-339933?style=flat-square&logo=node.js&logoColor=white" alt="Node.js" />
-<img src="https://img.shields.io/badge/AI%20%2F%20LLMs-7c3aed?style=flat-square&logo=openai&logoColor=white" alt="AI LLMs" />
-<img src="https://img.shields.io/badge/HTML5-E34F26?style=flat-square&logo=html5&logoColor=white" alt="HTML5" />
+Streaming replies: answers appear as they are generated.
+Persistent memory: useful facts stay across chats and restarts.
+Conversation history: search rename pin archive and delete chats.
+Accounts: guest mode works instantly and accounts sync across devices.
+Attachments: images and text files can join the conversation.
+Model picker: Auto Groq Gemini OpenRouter and Pollinations are supported.
+Premium interface: desktop and mobile layouts with dark and light themes.
+Message tools: copy edit regenerate and stop are built in.
 
-</div>
+## Run locally
 
----
+Clone the repository.
+Run npm install.
+Copy .env.example to .env.
+Add at least one provider key.
+Run npm start.
+Open http://localhost:3000.
 
-## 🧠 What is this?
+## Provider keys
 
-A single chat interface for talking to **multiple AI models** without juggling ten tabs,
-ten logins and ten different UIs. Pick a model, ask the question, compare the answers.
+GROQ_KEY enables Groq models.
+GEMINI_KEY enables Gemini models.
+OPENROUTER_KEY enables OpenRouter models.
+POLLINATION_KEY enables Pollinations models.
 
-Best interface is the one you stop noticing.
+Never commit real keys. Server data stays in the data folder and that folder is ignored by Git.
 
-## ✨ Highlights
+## Test
 
-- 🤖 **Multiple AI models** behind one clean chat UI
-- ⚡ **Node.js server** (`server.js`) keeping API keys off the client
-- 🎨 **Single-page front end** (`index.html`), no build step
-- 🔁 **Switch models mid-conversation** and compare responses
+Run npm test.
 
-## ▶️ Run locally
-
-```bash
-git clone https://github.com/oakawol/multi-ai-model.git
-cd multi-ai-model
-npm install
-node server.js
-```
-
-Add your model API keys to a local `.env` file first. Never commit real keys.
-
-## 🗂️ Structure
-
-```text
-multi-ai-model/
-├── index.html    # chat interface
-├── server.js     # API proxy server
-└── package.json
-```
-
----
-
-<div align="center">
-
-Built by **[Oakawol](https://github.com/oakawol)** 🌙
-
-</div>
+Built by Oakawol.
