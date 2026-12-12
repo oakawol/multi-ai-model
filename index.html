@@ -143,7 +143,7 @@ function renderModels(){
   document.querySelectorAll('[data-model]').forEach(b=>b.onclick=()=>{selectedModel=b.dataset.model;localStorage.setItem('oakawol-model',selectedModel);updateModel();closeModals();if(current)api('/conversations/'+current.id,{method:'PATCH',body:JSON.stringify({model:selectedModel})}).catch(()=>{})});
 }
 function updateModel(){$('modelName').textContent=modelLabel(selectedModel);$('providerDot').className='dot '+(configured?'':'off');
-  const freeCount=models.filter(m=>m.free&&m.available).length;$('setup').hidden=false;$('setup').innerHTML=configured?`<b>${freeCount} free no key models ready.</b> Auto uses them first. Free providers can see prompts, so keep secrets out.`:'<b>Free models are loading.</b> Chats and memory already save.';
+  const freeCount=models.filter(m=>m.free&&m.available&&m.provider!=='auto').length;$('setup').hidden=false;$('setup').innerHTML=configured?`<b>${freeCount} free no key models ready.</b> Auto uses them first. Free providers can see prompts, so keep secrets out.`:'<b>Free models are loading.</b> Chats and memory already save.';
 }
 async function loadChats(q=''){
   const d=await api('/conversations'+(q?'?q='+encodeURIComponent(q):''));conversations=d.conversations;
