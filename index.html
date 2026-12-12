@@ -43,7 +43,7 @@ button,input,textarea,select{font:inherit;color:inherit}button{cursor:pointer}bu
 .inputrow{display:flex;align-items:flex-end;gap:7px}.inputrow textarea{flex:1;border:0;outline:0;resize:none;background:transparent;max-height:180px;padding:10px 6px;min-height:44px}.send{width:42px;height:42px;border:0;border-radius:50%;background:linear-gradient(135deg,var(--accent),var(--accent2));color:white;font-size:19px;display:grid;place-items:center}.send.stop{background:var(--danger)}
 .under{max-width:820px;margin:8px auto 0;display:flex;justify-content:space-between;gap:12px;color:var(--faint);font-size:11.5px}.setup{max-width:820px;margin:0 auto 10px;border:1px solid #7c2d12;background:rgba(124,45,18,.18);color:#fdba74;border-radius:14px;padding:11px 14px;font-size:13px}
 .modalback{position:fixed;inset:0;background:rgba(0,0,0,.58);backdrop-filter:blur(8px);z-index:50;display:none;align-items:center;justify-content:center;padding:18px}.modalback.open{display:flex}.modal{width:min(680px,100%);max-height:min(820px,92dvh);overflow:auto;background:var(--panel);border:1px solid var(--line);border-radius:24px;box-shadow:var(--shadow);padding:22px}.modal h2{margin:0 0 5px}.modal p{color:var(--muted)}
-.modelgrid{display:grid;gap:9px;margin-top:16px}.modelcard{border:1px solid var(--line);background:var(--panel2);border-radius:16px;padding:14px;text-align:left;display:flex;gap:12px;align-items:center;width:100%}.modelcard:hover:not(:disabled){border-color:var(--accent)}.modelcard b{display:block}.modelcard span{color:var(--muted);font-size:13px}.badge{margin-left:auto;color:#c4b5fd;border:1px solid var(--line);border-radius:999px;padding:4px 8px;font-size:11px;white-space:nowrap}
+.modelgrid{display:grid;gap:9px;margin-top:16px}.modelgroup{margin:18px 2px 2px;font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:var(--muted);font-weight:800}.modelnote{color:var(--muted);font-size:13px;line-height:1.5}.modelcard{border:1px solid var(--line);background:var(--panel2);border-radius:16px;padding:14px;text-align:left;display:flex;gap:12px;align-items:center;width:100%}.modelcard:hover:not(:disabled){border-color:var(--accent)}.modelcard b{display:block}.modelcard span{color:var(--muted);font-size:13px}.badge{margin-left:auto;color:#c4b5fd;border:1px solid var(--line);border-radius:999px;padding:4px 8px;font-size:11px;white-space:nowrap}
 .field{width:100%;background:var(--panel2);border:1px solid var(--line);border-radius:13px;padding:12px;outline:none;margin:7px 0}.primary{border:0;border-radius:13px;padding:12px 16px;background:linear-gradient(135deg,var(--accent),#6d28d9);color:white;font-weight:700}.ghost{border:1px solid var(--line);background:transparent;border-radius:13px;padding:11px 15px}
 .memoryitem{display:flex;gap:10px;align-items:flex-start;border:1px solid var(--line);border-radius:15px;padding:12px;margin:9px 0;background:var(--panel2)}.memoryitem div{flex:1}.memoryitem small{color:var(--muted)}
 .toast{position:fixed;left:50%;bottom:24px;transform:translate(-50%,20px);background:#17171f;color:white;border:1px solid #333;border-radius:999px;padding:10px 15px;z-index:80;opacity:0;pointer-events:none;transition:.25s;box-shadow:var(--shadow)}.toast.show{opacity:1;transform:translate(-50%,0)}
@@ -93,7 +93,7 @@ button,input,textarea,select{font:inherit;color:inherit}button{cursor:pointer}bu
   </main>
 </div>
 
-<div class="modalback" id="modelModal"><div class="modal"><h2>Choose a model</h2><p id="modelHelp">Auto picks the best configured model for coding, images or everyday chat.</p><input class="field" id="modelSearch" placeholder="Search models"><div class="modelgrid" id="modelGrid"></div></div></div>
+<div class="modalback" id="modelModal"><div class="modal"><h2>Choose a model</h2><p id="modelHelp">Free no key models are ready now. Auto tries them first and falls back if one is busy. Free providers can see your prompt, so do not send secrets or private data.</p><input class="field" id="modelSearch" placeholder="Search models"><div class="modelgrid" id="modelGrid"></div></div></div>
 <div class="modalback" id="memoryModal"><div class="modal"><h2>Memory</h2><p>Oakawol AI can remember useful facts across chats. You can pause, edit or delete anything.</p>
 <label style="display:flex;gap:10px;align-items:center"><input type="checkbox" id="memoryToggle"> Use persistent memory</label>
 <div style="display:flex;gap:8px;margin-top:14px"><input class="field" id="memoryInput" placeholder="Remember that I prefer simple English"><button class="primary" id="addMemory">Add</button></div>
@@ -134,14 +134,16 @@ function markdown(src){
 function modelLabel(id){return models.find(m=>m.id===id)?.name||id||'Auto'}
 function renderModels(){
   const q=$('modelSearch').value.toLowerCase();
-  $('modelGrid').innerHTML=models.filter(m=>(m.name+' '+m.desc+' '+m.badge).toLowerCase().includes(q)).map(m=>`
+  const visible=models.filter(m=>(m.name+' '+m.desc+' '+m.badge+' '+m.provider).toLowerCase().includes(q));
+  const groups=[['Free · No key',visible.filter(m=>m.free)],['Optional · Needs key',visible.filter(m=>!m.free)]];
+  $('modelGrid').innerHTML=groups.filter(([,list])=>list.length).map(([title,list])=>`<div class="modelgroup">${title} · ${list.length}</div>`+list.map(m=>`
     <button class="modelcard" data-model="${esc(m.id)}" ${m.available?'':'disabled'}>
-      <span class="dot ${m.available?'':'off'}"></span><span><b>${esc(m.name)}</b><span>${esc(m.desc)}${m.available?'':' · key not configured'}</span></span><span class="badge">${esc(m.badge)}</span>
-    </button>`).join('');
+      <span class="dot ${m.available&&m.health!=='degraded'?'':'off'}"></span><span><b>${esc(m.name)}</b><span>${esc(m.desc)}${m.available?'':' · key not configured'}${m.health==='degraded'?' · busy, Auto will fall back':''}</span></span><span class="badge">${esc(m.badge)}</span>
+    </button>`).join('')).join('')||'<p class="modelnote">No model matches your search.</p>';
   document.querySelectorAll('[data-model]').forEach(b=>b.onclick=()=>{selectedModel=b.dataset.model;localStorage.setItem('oakawol-model',selectedModel);updateModel();closeModals();if(current)api('/conversations/'+current.id,{method:'PATCH',body:JSON.stringify({model:selectedModel})}).catch(()=>{})});
 }
 function updateModel(){$('modelName').textContent=modelLabel(selectedModel);$('providerDot').className='dot '+(configured?'':'off');
-  $('setup').hidden=configured;$('setup').innerHTML=configured?'':'<b>Setup needed:</b> no AI provider key is configured on the server yet. Add GROQ_KEY, GEMINI_KEY, OPENROUTER_KEY or POLLINATION_KEY, then restart the multi-ai service. Chats and memory already save.';
+  const freeCount=models.filter(m=>m.free&&m.available).length;$('setup').hidden=false;$('setup').innerHTML=configured?`<b>${freeCount} free no key models ready.</b> Auto uses them first. Free providers can see prompts, so keep secrets out.`:'<b>Free models are loading.</b> Chats and memory already save.';
 }
 async function loadChats(q=''){
   const d=await api('/conversations'+(q?'?q='+encodeURIComponent(q):''));conversations=d.conversations;

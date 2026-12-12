@@ -17,3 +17,19 @@ test('account protects conversations',async()=>{
   let r=await call('/api/auth/register',{method:'POST',body:JSON.stringify({username:'tester'+Date.now(),password:'password123'})});assert.equal(r.status,200);
   r=await call('/api/conversations');assert.ok((await r.json()).conversations.length>=1);
 });
+test('free no key catalogs parse and Auto falls back across providers',()=>{
+  const {allModels,parseKiloCatalog,parseLlm7Catalog,parseOvhCatalog,parsePollinationsCatalog,fallbackChain}=require('../server');
+  assert.equal(parseKiloCatalog({data:[{id:'kilo-auto/free',name:'Auto Free',isFree:true,architecture:{input_modalities:['text'],output_modalities:['text']}},{id:'paid',isFree:false,architecture:{output_modalities:['text']}}]}).length,1);
+  assert.equal(parseLlm7Catalog({data:[{id:'gemma4:31b',tier:'turbo',model_type:'chat',modalities:{input:['text','image']}}]}).length,1);
+  assert.equal(parseOvhCatalog({data:[{id:'Meta-Llama-3_3-70B-Instruct',context_length:131072},{id:'bge-m3',context_length:8192}]}).length,1);
+  assert.equal(parsePollinationsCatalog([{name:'openai-fast',tier:'anonymous',output_modalities:['text']}]).length,1);
+  const free=allModels().filter(m=>m.free&&m.provider!=='auto');
+  assert.ok(free.length>=30);
+  assert.ok(free.some(m=>m.id==='kilo/kilo-auto/free'));
+  const chain=fallbackChain(allModels()[0],'hello',false);
+  assert.ok(chain.length>=3);
+  assert.ok(chain.every(m=>m.free));
+  const vision=fallbackChain(allModels()[0],'describe this',true);
+  assert.ok(vision.length>=3);
+  assert.ok(vision.every(m=>m.vision));
+});
